@@ -94,18 +94,13 @@ def test_reminder_only_when_configured(tmp_state, cfg, monkeypatch):
     assert sent == []
 
 
-def test_live_config_chromatic_has_explicit_reminder():
+def test_live_config_no_longer_watches_chromatic():
     raw = json.loads((ROOT / "config.json").read_text())
+    ids = [p["id"] for p in raw["products"]]
+    assert "chromatic" not in ids
+    assert "chromatic-case" not in ids
     parsed = core.parse_config({"topic": "x", "products": raw["products"]}, require_topic=False)
     by_id = {p["id"]: p for p in parsed["products"]}
-    assert by_id["chromatic"]["remind_at"] is not None
-    assert raw["products"][0].get("timezone") == "America/Mexico_City"
-    assert by_id["chromatic"]["remind_at"] == datetime(
-        2026, 11, 19, 6, 0, tzinfo=core.TZ
-    )
-    assert by_id["chromatic"]["remind_at"].astimezone(core.DISPLAY_TZ) == datetime(
-        2026, 11, 19, 9, 0, tzinfo=core.DISPLAY_TZ
-    )
     assert by_id["disney-ezra"]["remind_at"] is None
 
 
@@ -442,9 +437,10 @@ def test_existing_restock_config_still_parses():
     raw = json.loads((ROOT / "config.json").read_text())
     parsed = core.parse_config({"topic": "t", **raw}, require_topic=False)
     ids = [p["id"] for p in parsed["products"]]
-    assert ids[:3] == ["chromatic", "chromatic-case", "disney-ezra"]
+    assert "chromatic" not in ids and "chromatic-case" not in ids
+    assert ids[0] == "disney-ezra"
     restock = [p for p in parsed["products"] if p["type"] == "restock"]
-    assert [p["id"] for p in restock] == ["chromatic", "chromatic-case", "disney-ezra"]
+    assert [p["id"] for p in restock] == ["disney-ezra"]
     media = [p for p in parsed["products"] if p["type"] == "media"]
     assert {p["id"] for p in media} >= {
         "zelda-movie",

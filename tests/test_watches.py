@@ -172,7 +172,9 @@ class TestRestockRegression(unittest.TestCase):
     def test_live_config_defaults_to_restock(self):
         raw = json.loads((ROOT / "config.json").read_text())
         ids = [p["id"] for p in raw["products"]]
-        self.assertEqual(ids, ["chromatic", "chromatic-case", "disney-ezra"])
+        self.assertEqual(ids, ["disney-ezra"])
+        self.assertNotIn("chromatic", ids)
+        self.assertNotIn("chromatic-case", ids)
         self.assertTrue(all(not p.get("type") or p.get("type") in ("restock", "product") for p in raw["products"]))
 
 
@@ -375,7 +377,7 @@ class TestLivePages(unittest.TestCase):
         self.assertLess(info["price_value"], 100)
         self.assertTrue(info["triggered"])
 
-    def test_live_chromatic_and_disney_no_regression(self):
+    def test_live_restock_products_no_regression(self):
         products = json.loads((ROOT / "config.json").read_text())["products"]
         results = {}
         for p in products:

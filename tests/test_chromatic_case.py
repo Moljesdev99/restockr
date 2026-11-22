@@ -1,7 +1,7 @@
-"""ModRetro Chromatic Case: Codex Edition (OpenAI Supply Co.), page saved 2026-11-18.
+"""Supply Co. Chromatic Case page fixtures (saved 2026-11-18).
 
-The case page was "Restock soon" (expected Nov 19, US$35). It uses the same
-Supply Co. button + Shopify availableForSale markers as the Chromatic console.
+The live Chromatic / Chromatic Case watches have been removed. These tests keep
+the Supply Co. stock-detection coverage against a saved "Restock soon" page.
 """
 import gzip
 import json
@@ -15,6 +15,27 @@ ROOT = Path(__file__).resolve().parents[1]
 FIX = Path(__file__).parent / "fixtures"
 URL = "https://openai.com/supply/product/modretro-chromatic-case-codex-edition/"
 
+CASE = {
+    "id": "chromatic-case",
+    "name": "ModRetro Chromatic Case Codex Edition",
+    "short_name": "the Chromatic Case",
+    "url": URL,
+    "emoji": "🧳",
+    "is_test": False,
+    "primary": False,
+    "type": "restock",
+}
+CHROMATIC = {
+    "id": "chromatic",
+    "name": "Game Boy Chromatic Codex",
+    "short_name": "the Chromatic Codex",
+    "url": "https://openai.com/supply/co-lab/chromatic/",
+    "emoji": "🎮",
+    "is_test": False,
+    "primary": True,
+    "type": "restock",
+}
+
 
 @pytest.fixture(scope="module")
 def html() -> str:
@@ -23,8 +44,7 @@ def html() -> str:
 
 @pytest.fixture(scope="module")
 def case() -> dict:
-    raw = json.loads((ROOT / "config.json").read_text())
-    parsed = core.parse_config({"topic": "t", **raw}, require_topic=False)
+    parsed = core.parse_config({"topic": "t", "products": [CHROMATIC, CASE]}, require_topic=False)
     return {p["id"]: p for p in parsed["products"]}["chromatic-case"]
 
 
@@ -32,11 +52,11 @@ def _info(html, product):
     return core.extract(core._title_from_html(html), html, core._visible_from_html(html), product)
 
 
-def test_case_in_live_config(case):
-    assert case["url"] == URL
-    assert case["type"] == "restock"
-    assert not case["is_test"] and not case["primary"]
-    assert case["remind_at"] is None  # the Chromatic reminder covers the day
+def test_case_not_in_live_config():
+    raw = json.loads((ROOT / "config.json").read_text())
+    ids = [p["id"] for p in raw.get("products") or []] + [p["id"] for p in raw.get("watches") or []]
+    assert "chromatic" not in ids
+    assert "chromatic-case" not in ids
 
 
 def test_case_page_is_restock_soon(html, case):
@@ -72,8 +92,7 @@ def test_case_alert_card_and_buttons(html, case):
 
 
 def test_case_buttons_and_reset_are_per_product(case):
-    raw = json.loads((ROOT / "config.json").read_text())
-    products = core.parse_config({"topic": "t", **raw}, require_topic=False)["products"]
+    products = core.parse_config({"topic": "t", "products": [CHROMATIC, CASE]}, require_topic=False)["products"]
     assert core._find_product(products, "chromatic-case")["id"] == "chromatic-case"
     assert core._find_product(products, "chromatic")["id"] == "chromatic"
     state = {"products": {}}
@@ -86,8 +105,7 @@ def test_case_buttons_and_reset_are_per_product(case):
 
 
 def test_heartbeat_lists_case_with_distinct_button():
-    raw = json.loads((ROOT / "config.json").read_text())
-    cfg = core.parse_config({"topic": "t", **raw}, require_topic=False)
+    cfg = core.parse_config({"topic": "t", "products": [CHROMATIC, CASE]}, require_topic=False)
     labels = [b["text"] for row in core.build_heartbeat_keyboard(cfg)["inline_keyboard"] for b in row]
     assert "🎮 Open Chromatic Codex" in labels
     assert "🧳 Open Chromatic Case" in labels

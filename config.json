@@ -1,26 +1,6 @@
 {
-  "product_url": "https://openai.com/supply/co-lab/chromatic/",
+  "product_url": "https://www.disneystore.com/ezra-legacy-lightsaber-set-star-wars-rebels-limited-edition-418149061750.html",
   "products": [
-    {
-      "id": "chromatic",
-      "name": "Game Boy Chromatic Codex",
-      "short_name": "the Chromatic Codex",
-      "url": "https://openai.com/supply/co-lab/chromatic/",
-      "emoji": "🎮",
-      "is_test": false,
-      "primary": true,
-      "remind_on": "2026-11-19 06:00",
-      "timezone": "America/Mexico_City"
-    },
-    {
-      "id": "chromatic-case",
-      "name": "ModRetro Chromatic Case Codex Edition",
-      "short_name": "the Chromatic Case",
-      "url": "https://openai.com/supply/product/modretro-chromatic-case-codex-edition/",
-      "emoji": "🧳",
-      "is_test": false,
-      "primary": false
-    },
     {
       "id": "disney-ezra",
       "name": "Ezra Legacy Lightsaber Set",
@@ -28,7 +8,7 @@
       "url": "https://www.disneystore.com/ezra-legacy-lightsaber-set-star-wars-rebels-limited-edition-418149061750.html",
       "emoji": "⚔️",
       "is_test": false,
-      "primary": false
+      "primary": true
     }
   ],
   "watches": [

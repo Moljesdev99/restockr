@@ -3,13 +3,33 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
-from pathlib import Path
-
 import pytest
 
 import restockr_core as core
 
-ROOT = Path(__file__).resolve().parents[1]
+# Inline fixtures (the live Chromatic watches have been removed from config.json).
+DROP_PRODUCTS = [
+    {
+        "id": "chromatic",
+        "name": "Game Boy Chromatic Codex",
+        "short_name": "the Chromatic Codex",
+        "url": "https://example.com/chromatic",
+        "emoji": "🎮",
+        "type": "restock",
+        "primary": True,
+        "remind_on": "2026-11-19 06:00",
+        "timezone": "America/Mexico_City",
+    },
+    {
+        "id": "chromatic-case",
+        "name": "ModRetro Chromatic Case Codex Edition",
+        "short_name": "the Chromatic Case",
+        "url": "https://example.com/chromatic-case",
+        "emoji": "🧳",
+        "type": "restock",
+        "primary": False,
+    },
+]
 
 
 @pytest.fixture
@@ -23,8 +43,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "tg_send", lambda *a, **k: True)
     monkeypatch.setattr(core, "ntfy_card", lambda *a, **k: (False, 429))  # box: ntfy rate-limited
     monkeypatch.setattr(core, "ntfy", lambda *a, **k: (False, 429))
-    raw = json.loads((ROOT / "config.json").read_text())
-    cfg = core.parse_config({"topic": "t", **raw}, require_topic=False)
+    cfg = core.parse_config({"topic": "t", "products": DROP_PRODUCTS}, require_topic=False)
     return cfg, clock, sent
 
 
@@ -57,8 +76,7 @@ def test_exhausted_events_are_dropped(env):
 
 
 def test_restock_day_cadence_and_backoff_cap():
-    raw = json.loads((ROOT / "config.json").read_text())
-    products = core.parse_config({"topic": "t", **raw}, require_topic=False)["products"]
+    products = core.parse_config({"topic": "t", "products": DROP_PRODUCTS}, require_topic=False)["products"]
     drop = datetime(2026, 11, 19, 3, 0, tzinfo=core.DISPLAY_TZ)
     assert core.check_interval_range(now=drop, products=products) == (60.0, 75.0)
     assert core.REMINDER_DAY_BACKOFF_CAP_S == 30
