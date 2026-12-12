@@ -121,17 +121,14 @@ CCC_HTML = """
 </html>
 """
 
+PRODUCT_NAME = "Anker Laptop Power Bank — 25,000mAh · 165W · Dual USB-C Cables"
+IMAGE_URL = "https://m.media-amazon.com/images/I/61CF1s8tz1L._AC_SL1500_.jpg"
 CAPTION_94_99 = """\
-🟢 <b>Price dropped to US$94.99</b>
-🔋 <b>Anker Laptop Power Bank — 25,000mAh · 165W · Dual Built-In USB-C Cables</b>
-✨ 25,000mAh / 90Wh portable charger with 165W total output, up to 100W single USB-C, retractable + built-in USB-C cables, and 100W fast recharge.
+🔋 <b>Anker Laptop Power Bank — 25,000mAh · 165W · Dual USB-C Cables</b>
+25,000mAh / 90Wh portable charger with 165W total output, up to 100W single USB-C, retractable + built-in USB-C cables, and 100W fast recharge.
 
-📦 <b>Status:</b> Below your US$104.99 target · In stock
-💵 <b>Price:</b> US$94.99
-🎯 <b>vs target:</b> US$10.00 below US$104.99
-🏷️ <b>List price:</b> US$134.99 (save US$40.00, 30% off)
-📊 <b>All-time low:</b> US$87.99 (US$7.00 above the historical low)
-🔖 <b>ASIN:</b> B0DCBB2YTR · Amazon US
+<b>Status:</b> 🟢 Price drop!
+<b>Price:</b> US$94.99 — $10 below target · ATL $87.99
 
 🔗 https://www.amazon.com/dp/B0DCBB2YTR"""
 
@@ -139,7 +136,7 @@ CAPTION_94_99 = """\
 def anker(**overrides) -> dict:
     product = {
         "id": "anker-laptop-power-bank",
-        "name": "Anker Laptop Power Bank — 25,000mAh · 165W · Dual Built-In USB-C Cables",
+        "name": PRODUCT_NAME,
         "short_name": "Anker Laptop Power Bank",
         "url": URL,
         "emoji": "🔋",
@@ -353,13 +350,16 @@ class TestThreshold:
 
     def test_sample_card_for_94_99(self):
         product = anker()
-        info = core.evaluate_amazon_price(product, found(94.99))
-        caption = core.build_caption(
-            info, {}, product=product, event_line=core.amazon_event_line(info)
-        )
+        info = core.evaluate_amazon_price(product, found(94.99, image_url=IMAGE_URL))
+        headline = "🟢 <b>Price dropped to US$94.99</b>"
+        caption = core.build_caption(info, {}, product=product, event_line=headline)
         assert caption == CAPTION_94_99
+        assert not caption.startswith("🟢")
+        assert "Price dropped" not in caption
         assert len(caption) <= 1024
         assert "US$0.00" not in caption
+        assert info["image_url"] == IMAGE_URL
+        assert core.entry_image(product, info) == IMAGE_URL
         labels = [
             button["text"]
             for row in core.build_alert_keyboard(product)["inline_keyboard"]
@@ -377,17 +377,15 @@ class TestThreshold:
         match = core.evaluate_amazon_price(product, found(87.99))
         beat = core.evaluate_amazon_price(product, found(80.00))
         assert match["atl_relation"] == "matches"
-        assert "all-time low" in core.amazon_event_line(match)
-        match_caption = core.build_caption(
-            match, {}, product=product, event_line=core.amazon_event_line(match)
-        )
-        assert "this matches the all-time low!" in match_caption
-        beat_caption = core.build_caption(
-            beat, {}, product=product, event_line=core.amazon_event_line(beat)
-        )
+        assert match["status_text"] == "🟢 All-time low!"
+        match_caption = core.build_caption(match, {}, product=product)
+        assert "🟢 All-time low!" in match_caption
+        assert "Price dropped" not in match_caption
+        assert "US$87.99 — $17 below target · ATL $87.99" in match_caption
+        beat_caption = core.build_caption(beat, {}, product=product)
         assert beat["atl_relation"] == "beats"
-        assert "this beats the all-time low!" in beat_caption
-        assert "all-time low" in core.amazon_event_line(beat)
+        assert "🟢 All-time low!" in beat_caption
+        assert "US$80.00 — $24.99 below target · ATL $87.99" in beat_caption
 
 
 class TestAlertState:
@@ -405,7 +403,8 @@ class TestAlertState:
         _handle(cfg, state, product, 99.00)
         assert len(sent) == 1
         assert "US$99.00" in sent[0]["caption"]
-        assert "Price dropped" in sent[0]["caption"]
+        assert "🟢 Price drop!" in sent[0]["caption"]
+        assert "Price dropped" not in sent[0]["caption"]
         buttons = json.dumps(sent[0]["markup"])
         assert "Bought it" in buttons and "Not buying" in buttons and "Keep alerting" in buttons
 
@@ -458,6 +457,7 @@ class TestAlertState:
         assert extra == 0.0
         assert state["products"][product["id"]]["product_price"] == "US$104.99"
         blob = json.dumps(sent)
+        assert "Price drop!" not in blob
         assert "Price dropped" not in blob
         assert "US$0.00" not in blob
         assert any("could not read" in item.get("text", "") for item in sent)
@@ -534,6 +534,8 @@ class TestConfig:
         assert watch["check_interval"] == 600
         assert watch["primary"] is False
         assert watch["description"] == DESCRIPTION
+        assert "Dual USB-C Cables" in watch["name"]
+        assert watch.get("image_url", "").startswith("https://m.media-amazon.com/")
         assert by_id["disney-ezra"]["type"] == "restock"
         assert by_id["disney-ezra"]["primary"] is True
 
@@ -565,6 +567,77 @@ class TestConfig:
         assert "anker-laptop-power-bank" in ids
 
 
+def test_sample_mode_sends_one_card_without_touching_state(tmp_path, monkeypatch):
+    import restockr
+
+    previous_creds = core._tg_creds
+    sentinel = tmp_path / "state.json"
+    sentinel.write_text('{"sentinel": true}\n')
+    monkeypatch.setattr(core, "STATE_PATH", sentinel)
+    monkeypatch.setenv("WATCH_ID", "anker-laptop-power-bank")
+    monkeypatch.setenv("SAMPLE_PRICE", "94.99")
+    sent = []
+
+    def card(info=None, state=None, product=None, event_line=None, reply_markup=None, **_kw):
+        sent.append({
+            "caption": core.build_caption(info, state, product=product, event_line=event_line),
+            "markup": reply_markup,
+            "image": core.entry_image(product, info, state),
+            "event_line": event_line,
+        })
+        return True
+
+    monkeypatch.setattr(core, "tg_send_card", card)
+    try:
+        code = restockr.run_sample_alert(restockr.load_config())
+        assert code == 0
+        assert len(sent) == 1
+        assert sent[0]["event_line"] is None
+        assert sent[0]["caption"] == CAPTION_94_99
+        assert sent[0]["image"] == IMAGE_URL
+        labels = [b["text"] for row in sent[0]["markup"]["inline_keyboard"] for b in row]
+        assert labels[0] == "🛒 View product"
+        assert "✅ Bought it" in labels
+        assert sentinel.read_text() == '{"sentinel": true}\n'
+    finally:
+        core._tg_creds = previous_creds
+
+
+def test_sendphoto_falls_back_to_text(monkeypatch):
+    calls = []
+
+    def post(method, fields, file_field=None, **_kw):
+        calls.append(method)
+        if method == "sendPhoto":
+            return {"ok": False, "description": "failed"}
+        return {"ok": True}
+
+    monkeypatch.setattr(core, "_tg_post", post)
+    monkeypatch.setattr(core, "_download_image", lambda _url: None)
+    monkeypatch.setattr(core, "_tg_creds", lambda: ("token", "chat"))
+    product = anker(image=IMAGE_URL)
+    info = core.evaluate_amazon_price(product, found(94.99, image_url=IMAGE_URL))
+    ok = core.tg_send_card(
+        info, {}, product=product, reply_markup=core.build_alert_keyboard(product)
+    )
+    assert ok is True
+    assert calls[0] == "sendPhoto"
+    assert "sendMessage" in calls
+
+
+def test_sample_price_at_threshold_is_not_sent(monkeypatch):
+    import restockr
+
+    previous_creds = core._tg_creds
+    monkeypatch.setenv("WATCH_ID", "anker-laptop-power-bank")
+    monkeypatch.setenv("SAMPLE_PRICE", "104.99")
+    monkeypatch.setattr(core, "tg_send_card", lambda *a, **k: True)
+    try:
+        assert restockr.run_sample_alert(restockr.load_config()) == 2
+    finally:
+        core._tg_creds = previous_creds
+
+
 @pytest.mark.network
 def test_live_anker_price_parses_without_a_false_alert(tmp_path, monkeypatch):
     """Dry run against the live product. Does not send Telegram."""
@@ -590,6 +663,13 @@ def test_live_anker_price_parses_without_a_false_alert(tmp_path, monkeypatch):
     assert amount > 1
     assert parsed["source"] in {"Amazon US", "Amazon US offers", "CamelCamelCamel"}
     assert amount != 0
+    image = parsed.get("image_url") or IMAGE_URL
+    photo = cr.get(image, timeout=30, impersonate="chrome", headers={"Accept": "image/*,*/*"})
+    body = photo.content or b""
+    assert photo.status_code == 200
+    assert "image" in (photo.headers.get("content-type") or "")
+    assert len(body) > 500
+    assert body[:3] == b"\xff\xd8\xff"
 
     product = anker()
     info = core.evaluate_amazon_price(product, parsed)

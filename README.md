@@ -187,14 +187,15 @@ The first successful price is a baseline and does not alert, even if it is alrea
 
 Amazon is checked every `check_interval` seconds (default 600, minimum 120) so the job does not hammer Amazon. Other watches stay on the usual 1–2 minute cadence. A failed Amazon check does not add extra delay to those watches.
 
-`list_price` and `all_time_low` are reference numbers on the card. When Amazon’s page shows a list price, that live number is used instead of `list_price`. `all_time_low` is the historical low you type in (for this product, the CamelCamelCamel low). The watcher does not look it up, and it says so on the card when the live price matches or beats it.
+`all_time_low` is the historical low you type in (for this product, the CamelCamelCamel low). The watcher does not look it up. When the live price is at or below that number, the status line is **🟢 All-time low!** The card is a photo of the product (the Amazon image, or the `image` URL on the watch) with this caption. If Telegram rejects the photo, the same text is sent instead.
 
 ```json
 {
   "id": "anker-laptop-power-bank",
-  "name": "Anker Laptop Power Bank — 25,000mAh · 165W · Dual Built-In USB-C Cables",
+  "name": "Anker Laptop Power Bank — 25,000mAh · 165W · Dual USB-C Cables",
   "short_name": "Anker Laptop Power Bank",
   "url": "https://www.amazon.com/dp/B0DCBB2YTR",
+  "image": "https://m.media-amazon.com/images/I/61CF1s8tz1L._AC_SL1500_.jpg",
   "emoji": "🔋",
   "type": "amazon_price",
   "asin": "B0DCBB2YTR",
@@ -209,22 +210,25 @@ Amazon is checked every `check_interval` seconds (default 600, minimum 120) so t
 
 This repository’s live `config.json` watches that Anker power bank at a strict threshold of US$104.99.
 
-Example card for a drop to US$94.99. The buttons under it are **🛒 View product**, **✅ Bought it**, **🚫 Not buying**, and **🔔 Keep alerting**:
+Example card for a drop to US$94.99. There is no headline above the title. The buttons under it are **🛒 View product**, **✅ Bought it**, **🚫 Not buying**, and **🔔 Keep alerting**:
 
 ```
-🟢 Price dropped to US$94.99
-🔋 Anker Laptop Power Bank — 25,000mAh · 165W · Dual Built-In USB-C Cables
-✨ 25,000mAh / 90Wh portable charger with 165W total output, up to 100W single USB-C, retractable + built-in USB-C cables, and 100W fast recharge.
+🔋 Anker Laptop Power Bank — 25,000mAh · 165W · Dual USB-C Cables
+25,000mAh / 90Wh portable charger with 165W total output, up to 100W single USB-C, retractable + built-in USB-C cables, and 100W fast recharge.
 
-📦 Status: Below your US$104.99 target · In stock
-💵 Price: US$94.99
-🎯 vs target: US$10.00 below US$104.99
-🏷️ List price: US$134.99 (save US$40.00, 30% off)
-📊 All-time low: US$87.99 (US$7.00 above the historical low)
-🔖 ASIN: B0DCBB2YTR · Amazon US
+Status: 🟢 Price drop!
+Price: US$94.99 — $10 below target · ATL $87.99
 
 🔗 https://www.amazon.com/dp/B0DCBB2YTR
 ```
+
+To send that example card once, without writing `state.json`, run the workflow with mode **sample** (watch id `anker-laptop-power-bank`, price `94.99`), or locally:
+
+```bash
+MODE=sample WATCH_ID=anker-laptop-power-bank SAMPLE_PRICE=94.99 python restockr.py
+```
+
+`TG_TOKEN` and `TG_CHAT` must already be in the environment. The command does not read them from the repo.
 
 ### Hotel availability or price
 
@@ -291,7 +295,7 @@ A full starter file is in [`config.example.json`](config.example.json).
 | 🟢 “Buy tickets” is now on the page | `text_appears` |
 | 🟢 “Sold out” is no longer on the page | `text_disappears` |
 | 🟢 Price is US$180.00 (threshold US$200.00) | `price_below` |
-| 🟢 Price dropped to US$94.99 | `amazon_price`: the new buy-box price is strictly below `threshold`. Same price is not repeated; a lower price alerts again. Carries the alert buttons below |
+| 🟢 Price drop! | `amazon_price`: the new buy-box price is strictly below `threshold`. The card starts with the product title. Status is **🟢 All-time low!** when the price is at or below `all_time_low`. Same price is not repeated; a lower price alerts again. Carries the alert buttons below |
 | 🔔 The page content changed | `changed` |
 | ⏰ Restock is today / Today is the expected date | Only if that watch has `remind_on` (or `expected_date` + `reminder`) and that date has been reached |
 | ⏰ N days until US theaters / US streaming (date) | `media`: 10 days before a confirmed US date, at 09:00 PYT, as an image card |
@@ -405,6 +409,8 @@ This repository’s live `config.json` still includes one restock product the pr
 4. Click **Run workflow**, choose `test`, and confirm.
 
 **Test mode** checks every page and sends **one** summary. It does not send regular stock/price/change alerts and does not read or write the live watcher’s `state.json` (it uses a throwaway file).
+
+**Sample mode** sends one example Amazon price card (default watch `anker-laptop-power-bank`, price `94.99`) and also leaves live `state.json` alone. Choose `sample` in **Run workflow**, or run `MODE=sample WATCH_ID=anker-laptop-power-bank SAMPLE_PRICE=94.99 python restockr.py`. It uses the existing `TG_TOKEN` and `TG_CHAT` secrets.
 
 Within a minute or two you should get **☁️ Restockr cloud watcher: active** on Telegram, with each item’s status. If that arrives, run the workflow again with `watch` so it keeps checking. The scheduled cron will also start it on its own.
 

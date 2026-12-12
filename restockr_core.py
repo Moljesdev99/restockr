@@ -1330,47 +1330,42 @@ def card_headline(
     return head
 
 
-def _append_amazon_price_lines(lines: list[str], info: dict, markup: str, price: str) -> None:
-    """Price, target gap, list price, historical low, and ASIN for an Amazon card."""
-    if price and price != "To be confirmed":
-        lines.append(f"💵 {_bold('Price:', markup)} {_esc(str(price), markup)}")
-    gap = info.get("target_gap")
-    threshold = info.get("threshold")
-    if gap is not None and threshold is not None:
-        lines.append(
-            f"🎯 {_bold('vs target:', markup)} "
-            f"{_esc(format_money(gap), markup)} below {_esc(format_money(threshold), markup)}"
-        )
-    if info.get("list_price") is not None:
-        plain = format_money(info["list_price"])
-        if info.get("list_savings") is not None:
-            plain += f" (save {format_money(info['list_savings'])}"
-            if info.get("list_pct") is not None:
-                plain += f", {int(info['list_pct'])}% off"
-            plain += ")"
-        lines.append(f"🏷️ {_bold('List price:', markup)} {_esc(plain, markup)}")
-    atl = info.get("all_time_low")
-    relation = info.get("atl_relation")
-    if atl is not None and relation == "above" and info.get("atl_gap") is not None:
-        lines.append(
-            f"📊 {_bold('All-time low:', markup)} {_esc(format_money(atl), markup)} "
-            f"({_esc(format_money(info['atl_gap']), markup)} above the historical low)"
-        )
-    elif atl is not None and relation == "matches":
-        lines.append(
-            f"📊 {_bold('All-time low:', markup)} {_esc(format_money(atl), markup)} "
-            "— this matches the all-time low!"
-        )
-    elif atl is not None and relation == "beats":
-        lines.append(
-            f"📊 {_bold('All-time low:', markup)} {_esc(format_money(atl), markup)} "
-            "— this beats the all-time low!"
-        )
-    asin = info.get("asin")
-    source = info.get("price_source")
-    if asin or source:
-        bits = [str(bit) for bit in (asin, source) if bit]
-        lines.append(f"🔖 {_bold('ASIN:', markup)} {_esc(' · '.join(bits), markup)}")
+def compact_dollars(amount: float) -> str:
+    """A short dollar amount: $10, $10.50, or $87.99."""
+    cents = int(round(float(amount) * 100))
+    sign = "-" if cents < 0 else ""
+    cents = abs(cents)
+    if cents % 100 == 0:
+        return f"{sign}${cents // 100}"
+    return f"{sign}${cents / 100:.2f}"
+
+
+def build_amazon_caption(info: dict | None, product: dict | None, markup: str = "html") -> str:
+    """Minimal Amazon price card: title, one sentence, status, price, link.
+
+    No headline above the title. The product photo is attached by tg_send_card.
+    """
+    info = info or {}
+    product = product or {}
+    name = product.get("name") or "Watch"
+    emoji = product.get("emoji") or "🔋"
+    url = product.get("url") or ""
+    description = info.get("description") or product.get("description")
+    if isinstance(description, str):
+        description = re.sub(r"\s+", " ", description).strip()
+    status = info.get("status_text") or "🟢 Price drop!"
+    price_line = info.get("price_line") or info.get("price") or ""
+    lines = [f"{emoji} {_bold(str(name), markup)}"]
+    if description:
+        lines.append(_esc(str(description), markup))
+    lines.append("")
+    lines.append(f"{_bold('Status:', markup)} {_esc(str(status), markup)}")
+    if price_line:
+        lines.append(f"{_bold('Price:', markup)} {_esc(str(price_line), markup)}")
+    if url:
+        lines.append("")
+        lines.append(f"🔗 {url}")
+    return "\n".join(lines)
 
 
 def build_caption(
@@ -1385,6 +1380,9 @@ def build_caption(
     product = _prod(product)
     info = info or {}
     state = state or {}
+    if is_amazon_price(product) or info.get("watch_type") == "amazon_price":
+        # The title is the first line. A separate "price dropped" headline is not used.
+        return build_amazon_caption(info, product, markup=markup)
     status = info.get("status") or state.get("last_status")
     expected = info.get("expected") or state.get("last_expected_restock")
     price = info.get("price") or state.get("product_price") or "To be confirmed"
@@ -1432,9 +1430,7 @@ def build_caption(
                 lines.append(f"📅 {_bold('Expected date:', markup)} {_esc(fecha, markup)}")
             else:
                 lines.append(f"📅 {_bold('Expected date:', markup)} To be confirmed")
-        if is_amazon_price(product) or info.get("watch_type") == "amazon_price":
-            _append_amazon_price_lines(lines, info, markup, price)
-        elif price and price != "To be confirmed":
+        if price and price != "To be confirmed":
             lines.append(f"💵 {_bold('Price:', markup)} {_esc(price, markup)}")
         elif restock:
             lines.append(f"💵 {_bold('Price:', markup)} {_esc(price, markup)}")
@@ -2516,15 +2512,23 @@ def evaluate_amazon_price(product: dict, found: dict) -> dict:
         list_cents = amazon.money_cents(product.get("list_price"))
     atl_cents = amazon.money_cents(product.get("all_time_low"))
     availability = found.get("availability")
-    if below:
+    at_atl = atl_cents is not None and cents <= atl_cents
+    if below and at_atl:
         status = "below_target"
-        status_text = f"Below your {format_money(threshold)} target"
+        status_text = "🟢 All-time low!"
+    elif below:
+        status = "below_target"
+        status_text = "🟢 Price drop!"
     else:
         status = "above_target"
         status_text = f"At or above {format_money(threshold)}"
-    if availability:
-        status_text = f"{status_text} · {availability}"
     source = found.get("source") or "Amazon US"
+    price_line = format_money(amount, "USD")
+    if below:
+        gap = amazon.cents_to_dollars(threshold_cents - cents)
+        price_line = f"{price_line} — {compact_dollars(gap)} below target"
+        if atl_cents is not None:
+            price_line += f" · ATL {compact_dollars(amazon.cents_to_dollars(atl_cents))}"
     info = dict(base)
     info.update({
         "status": status,
@@ -2533,6 +2537,7 @@ def evaluate_amazon_price(product: dict, found: dict) -> dict:
         "price": format_money(amount, "USD"),
         "threshold": threshold,
         "status_text": status_text,
+        "price_line": price_line,
         "availability": availability,
         "price_source": source,
         "target_gap": amazon.cents_to_dollars(threshold_cents - cents) if below else None,
@@ -2555,13 +2560,6 @@ def evaluate_amazon_price(product: dict, found: dict) -> dict:
             info["atl_relation"] = "above"
             info["atl_gap"] = amazon.cents_to_dollars(cents - atl_cents)
     return info
-
-
-def amazon_event_line(info: dict) -> str:
-    price = htmlmod.escape(str(info.get("price") or "the current price"))
-    if info.get("atl_relation") in ("matches", "beats"):
-        return f"🟢 <b>Price dropped to {price} — all-time low</b>"
-    return f"🟢 <b>Price dropped to {price}</b>"
 
 
 def evaluate_generic(title: str, html: str, visible: str, entry: dict) -> dict:
@@ -2849,7 +2847,7 @@ def enqueue_alert(
                 "status", "expected", "price", "price_value", "threshold",
                 "snippet", "image_url", "description", "title", "triggered",
                 "content_hash", "matched_text", "watch_type", "new_dates", "page_dates",
-                "status_text", "target_gap", "list_price", "list_savings", "list_pct",
+                "status_text", "target_gap", "price_line", "list_price", "list_savings", "list_pct",
                 "all_time_low", "atl_relation", "atl_gap", "asin", "price_source",
                 "availability",
             )
@@ -3404,7 +3402,7 @@ def handle_amazon_price(cfg: dict, state: dict, product: dict, info: dict) -> No
             kind="amazon_price",
             info=info,
             pstate=pstate,
-            event_line=amazon_event_line(info),
+            event_line=None,
             priority=5,
             tags=["moneybag", "shopping"],
         )
