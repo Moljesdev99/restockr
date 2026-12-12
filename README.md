@@ -16,7 +16,7 @@ It is not limited to shop restocks. Restocks are one watch type among several.
 - It keeps running until you **disable the workflow**. There is no built-in end date.
 - A long run reloads `config.json` from this repository about every five minutes, so new or edited watches apply without waiting for the next job.
 
-The **restock** type is tested with **OpenAI Supply Co.** and the **Disney Store** (including Disney’s Queue-it waiting room). The other types (`text_appears`, `text_disappears`, `price_below`, `changed`) work when the information is present in the HTML that the watcher downloads. See [Limitations](#limitations).
+The **restock** type is tested with **OpenAI Supply Co.** and the **Disney Store** (including Disney’s Queue-it waiting room). The other types (`text_appears`, `text_disappears`, `price_below`, `changed`) work when the information is present in the HTML that the watcher downloads. **`amazon_price`** reads the Amazon US new buy-box price with no paid API. See [Limitations](#limitations).
 
 ## How it works
 
@@ -55,6 +55,7 @@ Existing restock entries keep working if you omit `type` (it defaults to `restoc
 | `text_appears` | A string or regex is found in the page (or only inside `selector` if you set one) | “Buy tickets”, a release date, “Available” |
 | `text_disappears` | A string or regex is no longer found in that same scope | “Sold out” disappearing on a hotel or event page |
 | `price_below` | An extracted price is at or below `threshold` | Flights, hotels, products — **if the price is in the HTML** |
+| `amazon_price` | The Amazon US **new** buy-box price is strictly below `threshold` (`price < threshold`) | An Amazon US product, with no paid price API |
 | `changed` | The text of the page (or of a `selector`) changes compared with the last check | Release-date pages, any “tell me if this changes” use |
 | `media` | An official US theatrical or streaming date is 10 days away, or a new official calendar date appears on the title’s official page | Movies, anime, and series premieres |
 
@@ -174,6 +175,61 @@ For a movie or series with official US dates (and/or a page to watch until a dat
 
 **Not tested on Google Flights or airline booking engines.** Those sites are JavaScript-heavy and usually bot-protected, so this watcher often cannot see the fare. It *was* tested on a public HTML catalog with a visible price (`books.toscrape.com`). Use a fare page, itinerary, or alert link that shows the amount in the HTML, a JSON-LD `Offer`, or a documented API.
 
+### Amazon US price drop
+
+`amazon_price` watches the **new** buy-box price on an Amazon.com product page. It does not use Keepa or any other paid API, and it does not need a new GitHub secret.
+
+The check runs inside the same GitHub Actions job as the other watches. It uses the same Chrome-like request. The price it keeps is the New buy-box price. A used offer, a warehouse offer, or another seller on the same page is ignored. If the product page is blocked, times out, or has no single trustworthy New price, it tries Amazon’s pinned New offer, then CamelCamelCamel’s current Amazon row. CamelCamelCamel often answers with a bot check from GitHub Actions; that miss is skipped. A block, a timeout, or a missing price is a failed check: it does not alert, and it is not treated as $0. After five failures in a row you get the usual “could not read” warning, and the watcher keeps trying.
+
+The first successful price is a baseline and does not alert, even if it is already under the target. After that, an alert goes out only when the price is **strictly below** `threshold` (equal to the threshold does not alert). The same price is not sent again. A later, lower price does alert. If the price rises to the target or above and then drops below it again, that new drop alerts too.
+
+**✅ Bought it** and **🚫 Not buying** stop alerts for that watch until you tap **↩️ Resume** or send `/reset <id>`. **🔔 Keep alerting** leaves drop alerts on. It does not repeat the same price.
+
+Amazon is checked every `check_interval` seconds (default 600, minimum 120) so the job does not hammer Amazon. Other watches stay on the usual 1–2 minute cadence. A failed Amazon check does not add extra delay to those watches.
+
+`all_time_low` is the historical low you type in (for this product, the CamelCamelCamel low). The watcher does not look it up. When the live price is at or below that number, the status line is **🟢 All-time low!** The card is a photo of the product (the Amazon image, or the `image` URL on the watch) with this caption. If Telegram rejects the photo, the same text is sent instead.
+
+```json
+{
+  "id": "anker-laptop-power-bank",
+  "name": "Anker Laptop Power Bank — 25,000mAh · 165W · Dual USB-C Cables",
+  "short_name": "Anker Laptop Power Bank",
+  "url": "https://www.amazon.com/dp/B0DCBB2YTR",
+  "image": "https://m.media-amazon.com/images/I/61CF1s8tz1L._AC_SL1500_.jpg",
+  "emoji": "🔋",
+  "type": "amazon_price",
+  "asin": "B0DCBB2YTR",
+  "threshold": 104.99,
+  "list_price": 134.99,
+  "all_time_low": 87.99,
+  "description": "25,000mAh / 90Wh portable charger with 165W total output, up to 100W single USB-C, retractable + built-in USB-C cables, and 100W fast recharge.",
+  "button_text": "🛒 View product",
+  "check_interval": 600
+}
+```
+
+This repository’s live `config.json` watches that Anker power bank at a strict threshold of US$104.99.
+
+Example card for a drop to US$94.99. There is no headline above the title. The buttons under it are **🛒 View product**, **✅ Bought it**, **🚫 Not buying**, and **🔔 Keep alerting**:
+
+```
+🔋 Anker Laptop Power Bank — 25,000mAh · 165W · Dual USB-C Cables
+25,000mAh / 90Wh portable charger with 165W total output, up to 100W single USB-C, retractable + built-in USB-C cables, and 100W fast recharge.
+
+Status: 🟢 Price drop!
+Price: US$94.99 — $10 below target · ATL $87.99
+
+🔗 https://www.amazon.com/dp/B0DCBB2YTR
+```
+
+To send that example card once, without writing `state.json`, run the workflow with mode **sample** (watch id `anker-laptop-power-bank`, price `94.99`), or locally:
+
+```bash
+MODE=sample WATCH_ID=anker-laptop-power-bank SAMPLE_PRICE=94.99 python restockr.py
+```
+
+`TG_TOKEN` and `TG_CHAT` must already be in the environment. The command does not read them from the repo.
+
 ### Hotel availability or price
 
 ```json
@@ -239,6 +295,7 @@ A full starter file is in [`config.example.json`](config.example.json).
 | 🟢 “Buy tickets” is now on the page | `text_appears` |
 | 🟢 “Sold out” is no longer on the page | `text_disappears` |
 | 🟢 Price is US$180.00 (threshold US$200.00) | `price_below` |
+| 🟢 Price drop! | `amazon_price`: the new buy-box price is strictly below `threshold`. The card starts with the product title. Status is **🟢 All-time low!** when the price is at or below `all_time_low`. Same price is not repeated; a lower price alerts again. Carries the alert buttons below |
 | 🔔 The page content changed | `changed` |
 | ⏰ Restock is today / Today is the expected date | Only if that watch has `remind_on` (or `expected_date` + `reminder`) and that date has been reached |
 | ⏰ N days until US theaters / US streaming (date) | `media`: 10 days before a confirmed US date, at 09:00 PYT, as an image card |
@@ -260,6 +317,8 @@ In-stock, waiting-room-open, and waiting-room-over cards for a `restock` watch c
 | **🔔 Keep alerting** | Removes the 30-repeat limit: you are alerted every 2 minutes for as long as it is in stock, including after it sells out and restocks, until you tap Bought it or Not buying |
 
 If you do not tap anything, alerts keep repeating every 2 minutes, up to 30 times per restock.
+
+An `amazon_price` card uses the same three buttons. **✅ Bought it** and **🚫 Not buying** stop price alerts for that ASIN. **🔔 Keep alerting** leaves them on. A price alert is sent when the price goes strictly below the target, and again only when it drops further or crosses back under the target. It is not repeated every 2 minutes at the same price.
 
 A muted watch stays muted (also across restocks) until you tap **↩️ Resume** or send `/reset <id>` (or `/reset all`). A muted restock watch is then only read every 30 minutes, so the daily heartbeat stays accurate without using a check every minute. Other watches are not affected.
 
@@ -340,7 +399,7 @@ Never put these values in `config.json`, in the README, or in a commit message.
 
 In your repository, open `config.json` → the pencil icon. Start from [`config.example.json`](config.example.json) or from one of the use-case snippets above. Then click **Commit changes**.
 
-This repository’s live `config.json` still includes one restock product the project was originally tested with: the Disney Ezra Legacy Lightsaber Set (`disney-ezra`). It also watches seven US media premieres (Zelda, Chainsaw Man, THE ONE PIECE, God Valley, Shrek 5, Narnia, and Harry Potter) with 10-day reminders where official dates are set. Each watch has its own alert buttons and `/reset <id>`. Replace them with yours when you use your own copy.
+This repository’s live `config.json` still includes one restock product the project was originally tested with: the Disney Ezra Legacy Lightsaber Set (`disney-ezra`). It also watches the Anker Laptop Power Bank on Amazon US (`anker-laptop-power-bank`, alert when the new price is strictly below US$104.99) and seven US media premieres (Zelda, Chainsaw Man, THE ONE PIECE, God Valley, Shrek 5, Narnia, and Harry Potter) with 10-day reminders where official dates are set. Each watch has its own alert buttons and `/reset <id>`. Replace them with yours when you use your own copy.
 
 ### 7. Enable GitHub Actions and run a test
 
@@ -350,6 +409,8 @@ This repository’s live `config.json` still includes one restock product the pr
 4. Click **Run workflow**, choose `test`, and confirm.
 
 **Test mode** checks every page and sends **one** summary. It does not send regular stock/price/change alerts and does not read or write the live watcher’s `state.json` (it uses a throwaway file).
+
+**Sample mode** sends one example Amazon price card (default watch `anker-laptop-power-bank`, price `94.99`) and also leaves live `state.json` alone. Choose `sample` in **Run workflow**, or run `MODE=sample WATCH_ID=anker-laptop-power-bank SAMPLE_PRICE=94.99 python restockr.py`. It uses the existing `TG_TOKEN` and `TG_CHAT` secrets.
 
 Within a minute or two you should get **☁️ Restockr cloud watcher: active** on Telegram, with each item’s status. If that arrives, run the workflow again with `watch` so it keeps checking. The scheduled cron will also start it on its own.
 
@@ -370,7 +431,7 @@ You do not need to edit `state.seed.json`. That file is only an initial state th
 
 ## Customizing frequency and dates
 
-These values live in the code, not in `config.json`. Change them in a commit if you need something different:
+These values live in the code, not in `config.json`, except the Amazon price interval, which is `check_interval` on that watch. Change a code value in a commit if you need something different:
 
 | What | Where | Current value |
 |---|---|---|
@@ -380,6 +441,7 @@ These values live in the code, not in `config.json`. Change them in a commit if 
 | Daily heartbeat | `HEARTBEAT_HOUR` and `HEARTBEAT_MINUTE` in `restockr_core.py` | 09:00, `America/Mexico_City` (12:00 PYT) |
 | Same-day reminder | `remind_on` or `expected_date` + `reminder` on the watch | Optional; naive times (and date-only values, which fire at 07:00) are in Paraguay time (`America/Asuncion`) unless you set `timezone` or an explicit offset |
 | How often config is reloaded | `CONFIG_RELOAD_S` in `restockr_core.py` | 300 seconds (from the repo, when `GITHUB_TOKEN` is available) |
+| Amazon price check | `check_interval` on an `amazon_price` watch | 600 seconds (minimum 120). Other watches are not slowed down |
 
 ## How runs and state work
 
@@ -431,7 +493,7 @@ In your repository: **Actions** → **Restockr** → the **…** menu → **Disa
 - **60-day inactivity.** On public repositories, scheduled workflows may be disabled after 60 days without repository activity. A push or a visit to Actions is enough to re-enable them.
 - **GitHub terms of use.** Actions is intended mainly for software-development work (tests, publishing code, and similar). Using it as a personal always-on service may fall outside that, and GitHub could limit or stop the workflow. Use it at your own risk.
 - **Bot protection and JavaScript.** The watcher downloads HTML with a Chrome-like request. It does not run a full browser session. Sites with Cloudflare, captchas, virtual queues, or pages that only fill in stock/price after JavaScript may fail. It warns after 5 consecutive failures and keeps retrying.
-- **What was actually tested.** Restock detection is tuned for OpenAI Supply Co. and the Disney Store (including Queue-it when the final host starts with `queue.`). On Disney the page always contains a hidden “Out of Stock” template, so the watcher reads the buy button and the page’s availability, then confirms with Disney’s `Product-Variation` JSON (`available` / `readyToOrder`). While the waiting room is on, the watcher has no queue pass, so it cannot see stock until Disney turns the waiting room off; join the queue yourself when the 🚦 alert arrives. Generic types were tested with simulated HTML, [example.com](https://example.com/) (`text_appears`, `text_disappears`, `changed`), and a public HTML shop ([books.toscrape.com](https://books.toscrape.com/)) for `price_below`. **Google Flights, airline sites, major hotel/booking sites, and streaming catalogs were not verified** and often will not work. Prefer pages that already show the information in the HTML, official release-date pages, or a documented API.
+- **What was actually tested.** Restock detection is tuned for OpenAI Supply Co. and the Disney Store (including Queue-it when the final host starts with `queue.`). On Disney the page always contains a hidden “Out of Stock” template, so the watcher reads the buy button and the page’s availability, then confirms with Disney’s `Product-Variation` JSON (`available` / `readyToOrder`). While the waiting room is on, the watcher has no queue pass, so it cannot see stock until Disney turns the waiting room off; join the queue yourself when the 🚦 alert arrives. Generic types were tested with simulated HTML, [example.com](https://example.com/) (`text_appears`, `text_disappears`, `changed`), and a public HTML shop ([books.toscrape.com](https://books.toscrape.com/)) for `price_below`. **`amazon_price`** was tested against the Amazon US product page for the Anker power bank (new buy-box price, not the used offer) with no paid API. Amazon and CamelCamelCamel sometimes block datacenter IPs; a blocked read is retried on the watch’s own interval and never becomes a price alert or a $0 price. **Google Flights, airline sites, major hotel/booking sites, and streaming catalogs were not verified** and often will not work. Prefer pages that already show the information in the HTML, official release-date pages, or a documented API.
 - **State is not in the git tree.** It lives in the Actions cache (and a short-lived artifact). If both are gone, the watcher starts again from `state.seed.json` or from a blank state. Do not commit `state.json`.
 
 ## Privacy

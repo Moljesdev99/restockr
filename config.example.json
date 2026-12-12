@@ -72,6 +72,22 @@
       "us_streaming": "TBA",
       "cooldown": 86400,
       "watch_from": "2027-01-01"
+    },
+    {
+      "id": "anker-laptop-power-bank",
+      "name": "Anker Laptop Power Bank — 25,000mAh · 165W · Dual USB-C Cables",
+      "short_name": "Anker Laptop Power Bank",
+      "url": "https://www.amazon.com/dp/B0DCBB2YTR",
+      "image": "https://m.media-amazon.com/images/I/61CF1s8tz1L._AC_SL1500_.jpg",
+      "emoji": "🔋",
+      "type": "amazon_price",
+      "description": "25,000mAh / 90Wh portable charger with 165W total output, up to 100W single USB-C, retractable + built-in USB-C cables, and 100W fast recharge.",
+      "button_text": "🛒 View product",
+      "asin": "B0DCBB2YTR",
+      "threshold": 104.99,
+      "list_price": 134.99,
+      "all_time_low": 87.99,
+      "check_interval": 600
     }
   ]
 }

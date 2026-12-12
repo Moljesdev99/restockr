@@ -12,13 +12,21 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "watch = normal watch · test = one summary, no live state"
+        description: "watch = normal watch · test = one summary, no live state · sample = one example price card, no live state"
         type: choice
-        options: [watch, test]
+        options: [watch, test, sample]
         default: watch
+      watch_id:
+        description: "sample mode only: watch id"
+        type: string
+        default: anker-laptop-power-bank
+      sample_price:
+        description: "sample mode only: example price in USD (not a live alert)"
+        type: string
+        default: "94.99"
 
 concurrency:
-  group: restockr-${{ github.event.inputs.mode == 'test' && 'test' || 'watch' }}
+  group: restockr-${{ (github.event.inputs.mode == 'test' || github.event.inputs.mode == 'sample') && 'test' || 'watch' }}
   cancel-in-progress: false
 
 permissions:
@@ -62,6 +70,8 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MODE: ${{ github.event.inputs.mode || 'watch' }}
+          WATCH_ID: ${{ github.event.inputs.watch_id || 'anker-laptop-power-bank' }}
+          SAMPLE_PRICE: ${{ github.event.inputs.sample_price || '94.99' }}
           RUN_MINUTES: "340"
           PYTHONUNBUFFERED: "1"
         run: .venv/bin/python restockr.py

@@ -8,7 +8,8 @@ No AI / no tokens at runtime.
 
 Secrets come from environment variables (GitHub Actions secrets):
   TG_TOKEN, TG_CHAT, NTFY_TOPIC
-Optional: RUN_MINUTES (default 340), MODE=watch|test|dry
+Optional: RUN_MINUTES (default 340), MODE=watch|test|dry|sample
+  MODE=sample sends one example price card (WATCH_ID, SAMPLE_PRICE) and does not touch state.json
   GITHUB_TOKEN / GITHUB_REPOSITORY / GITHUB_REF_NAME for mid-run config reload
 """
 from __future__ import annotations
@@ -30,6 +31,7 @@ from urllib.parse import urlparse
 
 from curl_cffi import requests as cr
 
+import restockr_amazon as amazon
 import restockr_core as core
 
 log = core.log
@@ -86,8 +88,42 @@ def _reset_session(pid: str) -> None:
             pass
 
 
+def _check_amazon_price(product: dict) -> dict:
+    """New Amazon US price. A miss raises; it is never reported as $0."""
+    pid = product.get("id") or "amazon"
+    asin = product.get("asin") or ""
+
+    def get(url, timeout=30):
+        try:
+            response = _session(pid).get(
+                url,
+                timeout=timeout,
+                allow_redirects=True,
+                headers={"Accept-Language": "en-US,en;q=0.9"},
+            )
+        except Exception as exc:
+            _reset_session(pid)
+            raise RuntimeError(f"HTTP error ({pid}): {exc}") from exc
+        return response.status_code, str(response.url), response.text or ""
+
+    try:
+        found = amazon.fetch_amazon_us_price(get, asin)
+    except amazon.PriceUnavailable as exc:
+        _reset_session(pid)
+        raise RuntimeError(f"Amazon price unavailable ({pid}): {exc}") from exc
+    log.info(
+        "Amazon price id=%s amount=%s source=%s",
+        pid,
+        found.get("amount"),
+        found.get("source"),
+    )
+    return core.evaluate_amazon_price(product, found)
+
+
 def check_page(product: dict | None = None, _context=None) -> dict:
     product = core._prod(product)
+    if core.is_amazon_price(product):
+        return _check_amazon_price(product)
     pid = product.get("id") or "p"
     url = product.get("url") or core.PRODUCT_URL
     try:
@@ -306,6 +342,70 @@ def maybe_reload_config(cfg: dict, state: dict) -> dict:
     return core.apply_new_config(cfg, updated, state)
 
 
+def run_sample_alert(cfg: dict) -> int:
+    """Send one example Amazon price card. Does not read or write live state.
+
+    MODE=sample
+    WATCH_ID=anker-laptop-power-bank   (default)
+    SAMPLE_PRICE=94.99                 (default; must be strictly below threshold)
+    TG_TOKEN and TG_CHAT come from the environment. Nothing is hardcoded.
+    """
+    from pathlib import Path as _Path
+
+    watch_id = (os.environ.get("WATCH_ID") or "anker-laptop-power-bank").strip()
+    raw_price = (os.environ.get("SAMPLE_PRICE") or "94.99").strip()
+    product = next((p for p in cfg["products"] if p.get("id") == watch_id), None)
+    if product is None or not core.is_amazon_price(product):
+        log.error("MODE=sample needs an amazon_price watch id (WATCH_ID=%s)", watch_id)
+        return 2
+    amount, _err = core.parse_price_detailed(raw_price)
+    if amazon.money_cents(amount) is None:
+        log.error("SAMPLE_PRICE is not a positive USD amount: %s", raw_price)
+        return 2
+    info = core.evaluate_amazon_price(
+        product,
+        {
+            "amount": amount,
+            "source": "sample",
+            "image_url": product.get("image") or product.get("image_url"),
+            "ambiguous": False,
+        },
+    )
+    if not info.get("triggered"):
+        log.error("SAMPLE_PRICE %s is not below the threshold; nothing sent", raw_price)
+        return 2
+    original_state = core.STATE_PATH
+    original_test = core.TEST_MODE
+    fd, tmp = tempfile.mkstemp(prefix="restockr-sample-state-", suffix=".json")
+    os.close(fd)
+    core.TEST_MODE = True
+    core.STATE_PATH = _Path(tmp)
+    try:
+        ok = core.tg_send_card(
+            info,
+            {},
+            product=product,
+            event_line=None,
+            reply_markup=core.build_alert_keyboard(product),
+        )
+        if ok:
+            log.info(
+                "Sample card sent for %s at %s (live state not used)",
+                watch_id,
+                info.get("price"),
+            )
+            return 0
+        log.error("Sample card was not delivered")
+        return 1
+    finally:
+        core.TEST_MODE = original_test
+        core.STATE_PATH = original_state
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def run_test_mode(cfg: dict) -> int:
     """Check pages and send one summary. No regular alerts, no live state I/O."""
     from pathlib import Path as _Path
@@ -362,6 +462,10 @@ def main() -> int:
     if mode == "test":
         log.info("Test mode: summary only, live state will not be used")
         return run_test_mode(cfg)
+
+    if mode == "sample":
+        log.info("Sample mode: one example card, live state will not be used")
+        return run_sample_alert(cfg)
 
     if mode != "dry" and not core.STATE_PATH.exists():
         seed = core.DIR / "state.seed.json"
