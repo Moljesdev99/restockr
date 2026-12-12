@@ -30,6 +30,7 @@ from urllib.parse import urlparse
 
 from curl_cffi import requests as cr
 
+import restockr_amazon as amazon
 import restockr_core as core
 
 log = core.log
@@ -86,8 +87,42 @@ def _reset_session(pid: str) -> None:
             pass
 
 
+def _check_amazon_price(product: dict) -> dict:
+    """New Amazon US price. A miss raises; it is never reported as $0."""
+    pid = product.get("id") or "amazon"
+    asin = product.get("asin") or ""
+
+    def get(url, timeout=30):
+        try:
+            response = _session(pid).get(
+                url,
+                timeout=timeout,
+                allow_redirects=True,
+                headers={"Accept-Language": "en-US,en;q=0.9"},
+            )
+        except Exception as exc:
+            _reset_session(pid)
+            raise RuntimeError(f"HTTP error ({pid}): {exc}") from exc
+        return response.status_code, str(response.url), response.text or ""
+
+    try:
+        found = amazon.fetch_amazon_us_price(get, asin)
+    except amazon.PriceUnavailable as exc:
+        _reset_session(pid)
+        raise RuntimeError(f"Amazon price unavailable ({pid}): {exc}") from exc
+    log.info(
+        "Amazon price id=%s amount=%s source=%s",
+        pid,
+        found.get("amount"),
+        found.get("source"),
+    )
+    return core.evaluate_amazon_price(product, found)
+
+
 def check_page(product: dict | None = None, _context=None) -> dict:
     product = core._prod(product)
+    if core.is_amazon_price(product):
+        return _check_amazon_price(product)
     pid = product.get("id") or "p"
     url = product.get("url") or core.PRODUCT_URL
     try:

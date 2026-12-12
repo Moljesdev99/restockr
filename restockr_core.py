@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 
 import subprocess
 
+import restockr_amazon as amazon
 import restockr_media as media
 
 DIR = Path(__file__).resolve().parent
@@ -63,6 +64,10 @@ TG_COMMAND_MAX_AGE_S = 600
 # A muted watch ("Bought it" / "Not buying") is only re-read this often, so the
 # heartbeat stays fresh without spending a check every minute.
 MUTED_CHECK_S = 1800
+# Amazon US price checks are slower than stock checks so a datacenter IP is
+# less likely to be blocked. The minimum is two minutes.
+AMAZON_CHECK_INTERVAL_S = 600
+AMAZON_CHECK_INTERVAL_MIN_S = 120
 ALERT_MODE_KEEP, ALERT_MODE_BOUGHT, ALERT_MODE_SKIP = "keep", "bought", "skip"
 MUTED_MODES = (ALERT_MODE_BOUGHT, ALERT_MODE_SKIP)
 # Alert kinds that get the Bought it / Not buying / Keep alerting buttons.
@@ -183,6 +188,10 @@ GENERIC_TYPES = {
     "release": "media",
     "premiere": "media",
 }
+AMAZON_PRICE_TYPES = {
+    "amazon_price": "amazon_price",
+    "amazon-price": "amazon_price",
+}
 
 
 def entry_type(entry: dict | None) -> str:
@@ -192,6 +201,8 @@ def entry_type(entry: dict | None) -> str:
         return "restock"
     if t in GENERIC_TYPES:
         return GENERIC_TYPES[t]
+    if t in AMAZON_PRICE_TYPES:
+        return AMAZON_PRICE_TYPES[t]
     return t
 
 
@@ -201,6 +212,19 @@ def is_restock(entry: dict | None) -> bool:
 
 def is_media(entry: dict | None) -> bool:
     return entry_type(entry) == "media"
+
+
+def is_amazon_price(entry: dict | None) -> bool:
+    return entry_type(entry) == "amazon_price"
+
+
+def amazon_check_interval(product: dict | None) -> float:
+    raw = (product or {}).get("check_interval")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = AMAZON_CHECK_INTERVAL_S
+    return float(max(AMAZON_CHECK_INTERVAL_MIN_S, value))
 
 
 def _param(entry: dict, *keys, default=None):
@@ -335,9 +359,64 @@ def watch_fingerprint(entry: dict) -> str:
         "json_path": _param(entry, "json_path"),
         "params": entry.get("params") or {},
     }
+    if entry_type(entry) == "amazon_price":
+        payload["asin"] = entry.get("asin")
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
+
+
+def _positive_config_price(raw, label: str, pid: str):
+    amount, err = parse_price_detailed(raw)
+    cents = amazon.money_cents(amount)
+    if cents is None:
+        raise ValueError(f"config product {pid}: {label} must be a positive price ({err or 'invalid'})")
+    return amazon.cents_to_dollars(cents)
+
+
+def _normalize_amazon_price(p: dict, index: int) -> None:
+    """Validate an amazon_price watch. Comparison is always strictly below."""
+    pid = p.get("id")
+    host = (urllib.parse.urlparse(p.get("url") or "").hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host != "amazon.com":
+        raise ValueError(
+            f"config product {index} ({pid}): amazon_price needs an https://www.amazon.com URL"
+        )
+    url_asin = amazon.asin_from_url(p.get("url"))
+    asin = amazon.normalize_asin(p.get("asin"))
+    if asin and url_asin and asin != url_asin:
+        raise ValueError(f"config product {index} ({pid}): asin does not match the URL")
+    asin = asin or url_asin
+    if not asin:
+        raise ValueError(f"config product {index} ({pid}): amazon_price needs a 10-character ASIN")
+    p["asin"] = asin
+    threshold = _param(p, "threshold", "below", "max_price")
+    if threshold is None:
+        raise ValueError(f"config product {index} ({pid}): amazon_price needs a threshold")
+    p["threshold"] = _positive_config_price(threshold, "threshold", f"{index} ({pid})")
+    for key, label in (("list_price", "list_price"), ("all_time_low", "all_time_low")):
+        if p.get(key) in (None, ""):
+            p[key] = None
+            continue
+        p[key] = _positive_config_price(p.get(key), label, f"{index} ({pid})")
+    if p.get("check_interval") in (None, ""):
+        p["check_interval"] = AMAZON_CHECK_INTERVAL_S
+    else:
+        try:
+            interval = int(p["check_interval"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"config product {index} ({pid}): check_interval must be seconds (integer)"
+            ) from exc
+        if interval < AMAZON_CHECK_INTERVAL_MIN_S:
+            raise ValueError(
+                f"config product {index} ({pid}): check_interval must be at least "
+                f"{AMAZON_CHECK_INTERVAL_MIN_S} seconds"
+            )
+        p["check_interval"] = interval
+    p["currency"] = "USD"
 
 
 def parse_config(cfg: dict, *, require_topic: bool = False) -> dict:
@@ -372,8 +451,13 @@ def parse_config(cfg: dict, *, require_topic: bool = False) -> dict:
         p.setdefault("is_test", False)
         p.setdefault("primary", i == 0)
         p["type"] = entry_type(p)
-        if p["type"] not in {"restock", "text_appears", "text_disappears", "price_below", "changed", "media"}:
+        if p["type"] not in {
+            "restock", "text_appears", "text_disappears", "price_below", "changed", "media",
+            "amazon_price",
+        }:
             raise ValueError(f"config product {i} ({p['id']}): unknown type {p.get('type')!r}")
+        if p["type"] == "amazon_price":
+            _normalize_amazon_price(p, i)
         params = p.get("params") if isinstance(p.get("params"), dict) else None
         if params is None and isinstance(p.get("parameters"), dict):
             params = p.get("parameters")
@@ -652,6 +736,15 @@ def should_check(state: dict, product: dict, now: float | None = None) -> bool:
         if last and now - last < interval:
             return False
         return True
+    if is_amazon_price(product):
+        pstate = product_state(state, product)
+        last = float(pstate.get("last_amazon_check") or 0)
+        interval = amazon_check_interval(product)
+        if is_muted(state, product):
+            interval = max(interval, float(MUTED_CHECK_S))
+        if last and now - last < interval:
+            return False
+        return True
     if not is_muted(state, product):
         return True
     pstate = product_state(state, product)
@@ -725,6 +818,9 @@ def set_alert_mode(state: dict, product: dict, mode: str | None) -> None:
         pstate["in_stock_alerts_sent"] = 0
         pstate["last_in_stock_alert_ts"] = None
         pstate["last_muted_check"] = 0
+        if is_amazon_price(product):
+            # The next check can alert again if the price is still under target.
+            pstate["last_watch_triggered"] = False
     log.info("Alert mode for %s -> %s", pid, mode or "default")
     save_state(state)
 
@@ -1020,6 +1116,10 @@ def status_label(status: str | None, expected: str | None) -> str:
         return "Content changed"
     if status == "ambiguous":
         return "Ambiguous (no alert)"
+    if status == "below_target":
+        return "Below your target"
+    if status == "above_target":
+        return "At or above target"
     if status in ("watching", "idle") and expected is None:
         return "Watching for official US dates"
     if status == "date_found":
@@ -1230,6 +1330,49 @@ def card_headline(
     return head
 
 
+def _append_amazon_price_lines(lines: list[str], info: dict, markup: str, price: str) -> None:
+    """Price, target gap, list price, historical low, and ASIN for an Amazon card."""
+    if price and price != "To be confirmed":
+        lines.append(f"💵 {_bold('Price:', markup)} {_esc(str(price), markup)}")
+    gap = info.get("target_gap")
+    threshold = info.get("threshold")
+    if gap is not None and threshold is not None:
+        lines.append(
+            f"🎯 {_bold('vs target:', markup)} "
+            f"{_esc(format_money(gap), markup)} below {_esc(format_money(threshold), markup)}"
+        )
+    if info.get("list_price") is not None:
+        plain = format_money(info["list_price"])
+        if info.get("list_savings") is not None:
+            plain += f" (save {format_money(info['list_savings'])}"
+            if info.get("list_pct") is not None:
+                plain += f", {int(info['list_pct'])}% off"
+            plain += ")"
+        lines.append(f"🏷️ {_bold('List price:', markup)} {_esc(plain, markup)}")
+    atl = info.get("all_time_low")
+    relation = info.get("atl_relation")
+    if atl is not None and relation == "above" and info.get("atl_gap") is not None:
+        lines.append(
+            f"📊 {_bold('All-time low:', markup)} {_esc(format_money(atl), markup)} "
+            f"({_esc(format_money(info['atl_gap']), markup)} above the historical low)"
+        )
+    elif atl is not None and relation == "matches":
+        lines.append(
+            f"📊 {_bold('All-time low:', markup)} {_esc(format_money(atl), markup)} "
+            "— this matches the all-time low!"
+        )
+    elif atl is not None and relation == "beats":
+        lines.append(
+            f"📊 {_bold('All-time low:', markup)} {_esc(format_money(atl), markup)} "
+            "— this beats the all-time low!"
+        )
+    asin = info.get("asin")
+    source = info.get("price_source")
+    if asin or source:
+        bits = [str(bit) for bit in (asin, source) if bit]
+        lines.append(f"🔖 {_bold('ASIN:', markup)} {_esc(' · '.join(bits), markup)}")
+
+
 def build_caption(
     info: dict | None = None,
     state: dict | None = None,
@@ -1249,6 +1392,8 @@ def build_caption(
     estado = status_label(status, expected)
     if status == "in_stock":
         estado = "🟢 In stock, buy now!"
+    if info.get("status_text"):
+        estado = str(info["status_text"])
     fecha = format_date(expected)
     name = product.get("name") or "Watch"
     emoji = product.get("emoji") or "🎮"
@@ -1287,7 +1432,9 @@ def build_caption(
                 lines.append(f"📅 {_bold('Expected date:', markup)} {_esc(fecha, markup)}")
             else:
                 lines.append(f"📅 {_bold('Expected date:', markup)} To be confirmed")
-        if price and price != "To be confirmed":
+        if is_amazon_price(product) or info.get("watch_type") == "amazon_price":
+            _append_amazon_price_lines(lines, info, markup, price)
+        elif price and price != "To be confirmed":
             lines.append(f"💵 {_bold('Price:', markup)} {_esc(price, markup)}")
         elif restock:
             lines.append(f"💵 {_bold('Price:', markup)} {_esc(price, markup)}")
@@ -2321,6 +2468,102 @@ def _hash_text(text: str, ignore) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def evaluate_amazon_price(product: dict, found: dict) -> dict:
+    """Turn a parsed Amazon price into a watch result. Strictly below threshold.
+
+    ``found`` is the dict from ``restockr_amazon.fetch_amazon_us_price`` or an
+    ``ambiguous`` miss. A missing or non-positive amount raises. It is not
+    stored as $0 and it does not trigger.
+    """
+    product = _prod(product)
+    kind = "amazon_price"
+    base = {
+        "status": "idle",
+        "watch_type": kind,
+        "triggered": False,
+        "product_ok": True,
+        "title": product.get("name"),
+        "image_url": found.get("image_url") or product.get("image") or product.get("image_url"),
+        "description": None,
+        "price": None,
+        "expected": None,
+        "snippet": None,
+        "threshold": product.get("threshold"),
+        "price_value": None,
+        "asin": product.get("asin"),
+        "price_source": found.get("source"),
+    }
+    description = product.get("description")
+    if isinstance(description, str):
+        description = re.sub(r"\s+", " ", description).strip() or None
+    base["description"] = description
+    if found.get("ambiguous"):
+        base["ambiguous"] = True
+        base["status"] = "ambiguous"
+        base["snippet"] = found.get("reason") or "Ambiguous Amazon price; not alerting."
+        return base
+    cents = amazon.money_cents(found.get("amount"))
+    if cents is None:
+        raise RuntimeError(f"No positive Amazon price ({product.get('id')})")
+    threshold_cents = amazon.money_cents(product.get("threshold"))
+    if threshold_cents is None:
+        raise RuntimeError(f"Watch {product.get('id')} (amazon_price) needs a positive threshold")
+    below = cents < threshold_cents
+    amount = amazon.cents_to_dollars(cents)
+    threshold = amazon.cents_to_dollars(threshold_cents)
+    list_cents = amazon.money_cents(found.get("list_price"))
+    if list_cents is None:
+        list_cents = amazon.money_cents(product.get("list_price"))
+    atl_cents = amazon.money_cents(product.get("all_time_low"))
+    availability = found.get("availability")
+    if below:
+        status = "below_target"
+        status_text = f"Below your {format_money(threshold)} target"
+    else:
+        status = "above_target"
+        status_text = f"At or above {format_money(threshold)}"
+    if availability:
+        status_text = f"{status_text} · {availability}"
+    source = found.get("source") or "Amazon US"
+    info = dict(base)
+    info.update({
+        "status": status,
+        "triggered": below,
+        "price_value": amount,
+        "price": format_money(amount, "USD"),
+        "threshold": threshold,
+        "status_text": status_text,
+        "availability": availability,
+        "price_source": source,
+        "target_gap": amazon.cents_to_dollars(threshold_cents - cents) if below else None,
+        "snippet": (
+            f"{format_money(amount)} (threshold {format_money(threshold)}) via {source}"
+        ),
+    })
+    if list_cents is not None:
+        info["list_price"] = amazon.cents_to_dollars(list_cents)
+        if cents < list_cents:
+            info["list_savings"] = amazon.cents_to_dollars(list_cents - cents)
+            info["list_pct"] = int(round((list_cents - cents) * 100 / list_cents))
+    if atl_cents is not None:
+        info["all_time_low"] = amazon.cents_to_dollars(atl_cents)
+        if cents < atl_cents:
+            info["atl_relation"] = "beats"
+        elif cents == atl_cents:
+            info["atl_relation"] = "matches"
+        else:
+            info["atl_relation"] = "above"
+            info["atl_gap"] = amazon.cents_to_dollars(cents - atl_cents)
+    return info
+
+
+def amazon_event_line(info: dict) -> str:
+    price = htmlmod.escape(str(info.get("price") or "the current price"))
+    if info.get("atl_relation") in ("matches", "beats"):
+        return f"🟢 <b>Price dropped to {price} — all-time low</b>"
+    return f"🟢 <b>Price dropped to {price}</b>"
+
+
 def evaluate_generic(title: str, html: str, visible: str, entry: dict) -> dict:
     """Evaluate a non-restock watch against already-fetched HTML."""
     kind = entry_type(entry)
@@ -2606,6 +2849,9 @@ def enqueue_alert(
                 "status", "expected", "price", "price_value", "threshold",
                 "snippet", "image_url", "description", "title", "triggered",
                 "content_hash", "matched_text", "watch_type", "new_dates", "page_dates",
+                "status_text", "target_gap", "list_price", "list_savings", "list_pct",
+                "all_time_low", "atl_relation", "atl_gap", "asin", "price_source",
+                "availability",
             )
             if k in info
         },
@@ -2669,6 +2915,8 @@ def _send_event_channel(cfg: dict, channel: str, event: dict, product: dict) -> 
         if event.get("use_card"):
             markup = None
             if event.get("kind") in CONTROL_KINDS and is_restock(product) and product.get("id"):
+                markup = build_alert_keyboard(product, event.get("alert_mode"))
+            elif event.get("kind") == "amazon_price" and product.get("id"):
                 markup = build_alert_keyboard(product, event.get("alert_mode"))
             elif event.get("kind") in MEDIA_CONTROL_KINDS and is_media(product) and product.get("id"):
                 markup = build_alert_keyboard(product, event.get("alert_mode"))
@@ -2848,6 +3096,12 @@ def heartbeat_watch_status(product: dict | None, pstate: dict | None = None) -> 
             return "📅 " + "; ".join(bits) + extra
         if media.media_needs_page_watch(product):
             return "👀 Watching official page for a US date"
+        return "👀 Watching"
+    if is_amazon_price(product):
+        if pstate.get("last_watch_triggered"):
+            return "🟢 Below target"
+        if pstate.get("product_price"):
+            return "👀 At or above target"
         return "👀 Watching"
     if status == "triggered":
         return "🟢 Condition met"
@@ -3077,6 +3331,115 @@ def _generic_due(product: dict, pstate: dict) -> bool:
         return (now_mx() - previous).total_seconds() >= float(cooldown)
     except Exception:
         return True
+
+
+def _amazon_further_drop(pstate: dict, amount: float) -> bool:
+    """True when this price is strictly under the last alert, or under the last seen price if we have not alerted yet."""
+    current = amazon.money_cents(amount)
+    if current is None:
+        return False
+    floor = pstate.get("last_alerted_price")
+    floor_cents = amazon.money_cents(floor) if floor is not None else None
+    if floor_cents is None:
+        floor_cents = amazon.money_cents(pstate.get("last_watch_price"))
+    return floor_cents is not None and current < floor_cents
+
+
+def handle_amazon_price(cfg: dict, state: dict, product: dict, info: dict) -> None:
+    """Baseline first, then alert when the New price is strictly under target.
+
+    The same price is not sent again. A lower price is. A miss never reaches
+    this function with a $0 price. Bought it / Not buying mute the watch.
+    """
+    pstate = product_state(state, product)
+    pstate["last_amazon_check"] = time.time()
+    pstate["consecutive_failures"] = 0
+    pstate["successful_checks"] = int(pstate.get("successful_checks") or 0) + 1
+
+    if info.get("ambiguous") or info.get("price_value") is None:
+        log.warning(
+            "CHECK AMBIGUOUS  product=%s  %s",
+            product.get("id"),
+            info.get("snippet") or "no Amazon price",
+        )
+        sync_primary_state(state, product, pstate)
+        save_state(state)
+        maybe_specials(cfg, state, product, pstate, "ambiguous")
+        return
+
+    amount = float(info["price_value"])
+    triggered = bool(info.get("triggered"))
+    cache_product_fields(pstate, info)
+    pstate["last_status"] = info.get("status")
+
+    first = not pstate.get("watch_baseline_set")
+    was = bool(pstate.get("last_watch_triggered"))
+    should_alert = False
+    if not first and triggered:
+        if not was or _amazon_further_drop(pstate, amount):
+            should_alert = True
+    if should_alert and is_muted(state, product):
+        log.info(
+            "Muted (%s): not sending amazon price alert for %s",
+            alert_mode(state, product),
+            product.get("id"),
+        )
+        should_alert = False
+
+    log.info(
+        "CHECK OK  product=%s  type=amazon_price  status=%s  triggered=%s  first=%s  alert=%s  price=%s",
+        product.get("id"),
+        info.get("status"),
+        triggered,
+        first,
+        should_alert,
+        info.get("price") or "-",
+    )
+
+    if should_alert:
+        event = emit_alert(
+            cfg,
+            state,
+            product,
+            kind="amazon_price",
+            info=info,
+            pstate=pstate,
+            event_line=amazon_event_line(info),
+            priority=5,
+            tags=["moneybag", "shopping"],
+        )
+        if event is not None:
+            pstate["last_alerted_price"] = amount
+            pstate["last_generic_alert_ts"] = now_mx().isoformat()
+
+    pstate["watch_baseline_set"] = True
+    pstate["last_watch_triggered"] = triggered
+    pstate["last_watch_price"] = amount
+    if info.get("snippet"):
+        pstate["last_watch_snippet"] = info["snippet"]
+    if pstate.get("blocked_warning_sent"):
+        emit_alert(
+            cfg,
+            state,
+            product,
+            kind="recovered",
+            use_card=False,
+            title=f"✅ Watcher recovered ({product.get('name')})",
+            text=(
+                f"I could read “{product.get('name')}” again. "
+                f"Status: {status_label(info.get('status'), None)}."
+            ),
+            event_line=(
+                f"✅ Watcher recovered. I could read “{htmlmod.escape(product.get('name') or 'the page')}” again. "
+                f"Status: {htmlmod.escape(status_label(info.get('status'), None))}."
+            ),
+            priority=4,
+            tags=["white_check_mark"],
+        )
+        pstate["blocked_warning_sent"] = False
+    sync_primary_state(state, product, pstate)
+    save_state(state)
+    maybe_specials(cfg, state, product, pstate, info.get("status") or "idle")
 
 
 def handle_generic(cfg: dict, state: dict, product: dict, info: dict) -> None:
@@ -3375,6 +3738,9 @@ def handle_result(cfg: dict, state: dict, product: dict, info: dict) -> None:
     if is_media(product):
         handle_media(cfg, state, product, info)
         return
+    if is_amazon_price(product):
+        handle_amazon_price(cfg, state, product, info)
+        return
     if not is_restock(product):
         handle_generic(cfg, state, product, info)
         return
@@ -3578,6 +3944,10 @@ def handle_failure(cfg: dict, state: dict, product: dict, err: str) -> float:
     pstate["consecutive_failures"] = n
     if is_media(product):
         pstate["last_media_check"] = time.time()
+    if is_amazon_price(product):
+        # This watch has its own interval. A miss must not slow the other watches,
+        # and it must not be stored as a price.
+        pstate["last_amazon_check"] = time.time()
     log.error(
         "CHECK FAIL  product=%s  consecutive=%s  error=%s",
         product.get("id"),
@@ -3608,6 +3978,8 @@ def handle_failure(cfg: dict, state: dict, product: dict, err: str) -> float:
         pstate["blocked_warning_sent"] = True
     sync_primary_state(state, product, pstate)
     save_state(state)
+    if is_amazon_price(product):
+        return 0.0
     if n >= MAX_CONSECUTIVE_FAILURES_BEFORE_WARN:
         extra = min(
             BACKOFF_CAP_S,
